@@ -16,7 +16,7 @@ import TermButton from "@/components/termui/TermButton.vue";
 import TermWindow from "@/components/termui/TermWindow.vue";
 import TermInput from "@/components/termui/TermInput.vue";
 import {useRouter} from "vue-router";
-import {signInCleanup, submitLogin} from "@/api/authentik.ts";
+import {isOidcDestination, loginDestination, submitLogin} from "@/api/authentik.ts";
 
 const router = useRouter();
 
@@ -65,10 +65,15 @@ async function submit(event: Event) {
     emailToken: emailToken.value,
     codeforcesHandle: codeforcesHandle.value
   });
-  pending.value = false;
   if (!response) {
-    await submitLogin(username.value, password.value);
+    try {
+      if (await submitLogin(username.value, password.value)) return;
+    } catch (error) {
+      console.error(error);
+    }
+    await router.replace({path: "/sign-in", query: router.currentRoute.value.query});
   }
+  pending.value = false;
 }
 
 async function submit0() {
@@ -87,8 +92,8 @@ async function submit1() {
 }
 
 onMounted(async () => {
-  if (await hasToken()) return window.location.href = router.currentRoute.value.query.next?.toString() ?? "/me";
-  await signInCleanup();
+  const next = loginDestination(router.currentRoute.value.query.next?.toString());
+  if (!isOidcDestination(next) && await hasToken()) window.location.replace(next);
 });
 
 watch(username, () => isUniqueUsername_(username.value).then(unique => isUniqueUsername.value = Boolean(unique)));

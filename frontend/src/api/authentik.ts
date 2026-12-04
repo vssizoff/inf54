@@ -4,71 +4,85 @@ import {SERVER_URL} from "@/serverConfig.ts";
 
 const FLOW = "inf54-sign-in";
 const EXECUTOR = `/api/v3/flows/executor/${FLOW}/`;
+const AUTHORIZE = "/application/o/authorize/";
+export const OIDC_LOGIN_KEY = "oidc_login";
 
-async function requestExecutor<T>(method: "GET" | "POST", body: object | null = null): Promise<T> {
-    const response = await fetch(EXECUTOR, body ? {
-        method,
-        credentials: "include",
-        headers: {
-            "Content-Type": "application/json"
-        },
-        body: JSON.stringify(body)
-    } : {
-        method,
-        credentials: "include"
-    });
+export function loginDestination(next: string | null | undefined): URL {
+    try {
+        const url = new URL(next || "/me", window.location.origin);
+        const path = url.pathname.replace(/\/+$/, "").toLowerCase();
+        if (url.origin === window.location.origin && url.protocol === window.location.protocol &&
+            !url.username && !url.password && !["/sign-in", "/sign-in/callback", "/registration"].includes(path)) {
+            return url;
+        }
+    } catch {
+        // Invalid return URL.
+    }
+    return new URL("/me", window.location.origin);
+}
 
+export function isOidcDestination(url: URL): boolean {
+    return url.pathname === AUTHORIZE || url.pathname === "/application/o/authorize";
+}
+
+type LoginChallenge = {component: string, final_redirect?: boolean};
+
+async function requestExecutor(body?: object): Promise<LoginChallenge> {
+    const options: RequestInit = {credentials: "same-origin", redirect: "error"};
+    if (body) {
+        options.method = "POST";
+        options.redirect = "manual";
+        options.headers = {"Content-Type": "application/json"};
+        options.body = JSON.stringify(body);
+    }
+    const response = await fetch(EXECUTOR, options);
+    // Authentik can signal a stage change with a 302 back to the executor.
+    // Fetch the next challenge from the known API instead of following Location.
+    if (response.type === "opaqueredirect") return requestExecutor();
+
+    if (!response.ok) throw new Error(`Authentik flow request failed (${response.status})`);
     return response.json();
 }
 
-export async function startLogin() {
-    const challenge = await requestExecutor<{component: string}>("GET");
-    return challenge.component === "ak-stage-identification";
-}
-
-async function initiateOidcAfterFlow() {
-    const params = new URLSearchParams(window.location.search)
-    let to = params.get("next") ?? `${window.location.origin}/me`;
+function initiateOidcAfterFlow() {
+    const next = loginDestination(new URLSearchParams(window.location.search).get("next"));
     const state = crypto.randomUUID()
     const nonce = crypto.randomUUID()
 
-    // Сохраняем state для проверки на callback
-    sessionStorage.setItem('oidc_state', state)
+    // URI должен совпадать с URI при обмене кода на токены.
+    sessionStorage.setItem(OIDC_LOGIN_KEY, JSON.stringify({state, next: next.href}));
 
-    const redirectUri = new URL(config.OIDC_REDIRECT_URI);
-    redirectUri.searchParams.set('next', to);
-    console.log(redirectUri.toString());
-
-    const authorizeUrl = new URL(`${window.location.origin}/application/o/authorize/`)
+    const authorizeUrl = new URL(AUTHORIZE, window.location.origin)
     authorizeUrl.searchParams.set('client_id', config.OIDC_CLIENT_ID)
-    authorizeUrl.searchParams.set('redirect_uri', redirectUri.toString())
+    authorizeUrl.searchParams.set('redirect_uri', config.OIDC_REDIRECT_URI)
     authorizeUrl.searchParams.set('response_type', 'code')
     authorizeUrl.searchParams.set('scope', 'openid email profile offline_access')
     authorizeUrl.searchParams.set('state', state)
     authorizeUrl.searchParams.set('nonce', nonce)
-    authorizeUrl.searchParams.set('prompt', 'none') // Ключевой параметр!
+    authorizeUrl.searchParams.set('prompt', 'none')
     authorizeUrl.searchParams.set('inf54', 'true')
 
-    console.log(authorizeUrl.toString());
-    window.location.href = authorizeUrl.toString();
+    window.location.replace(authorizeUrl);
 }
 
 export async function submitLogin(username: string, password: string): Promise<boolean> {
     const response = await axios.post(`${SERVER_URL}/users/signin/migrate`, {username, password});
     if (response.status !== 200) return false;
-    await requestExecutor("POST", {
+
+    const cleanup = await axios.post(`${SERVER_URL}/users/signin/cleanup`);
+    if (cleanup.status !== 200) throw new Error(`Sign-in cleanup failed (${cleanup.status})`);
+    const identification = await requestExecutor();
+    if (identification.component !== "ak-stage-identification") throw new Error("Expected identification challenge");
+    const passwordChallenge = await requestExecutor({
         component: "ak-stage-identification",
         uid_field: username
     });
-    const challenge2 = await requestExecutor<{final_redirect?: boolean}>("POST", {
+    if (passwordChallenge.component !== "ak-stage-password") return false;
+    const result = await requestExecutor({
         component: "ak-stage-password",
         password: password
     });
-    if (!challenge2.final_redirect) return false;
-    await initiateOidcAfterFlow();
+    if (!result.final_redirect) return false;
+    initiateOidcAfterFlow();
     return true;
-}
-
-export async function signInCleanup() {
-    await axios.post(`${SERVER_URL}/users/signin/cleanup`);
 }

@@ -7,34 +7,34 @@ import TermButton from "@/components/termui/TermButton.vue";
 import TermInput from "@/components/termui/TermInput.vue";
 import TermWindow from "@/components/termui/TermWindow.vue";
 import {useRouter} from "vue-router";
-import {signInCleanup, startLogin, submitLogin} from "@/api/authentik.ts";
+import {isOidcDestination, loginDestination, submitLogin} from "@/api/authentik.ts";
 
 const router = useRouter();
 
 const username = ref("");
 const password = ref("");
-const wrong = ref(false);
+const errorMessage = ref("");
 const pending = ref(false);
 
 onMounted(async () => {
-  if (await hasToken()) {
-    console.log(router.currentRoute.value.query.next?.toString());
-    return window.location.href = router.currentRoute.value.query.next?.toString() ?? "/me";
-  }
-  await signInCleanup();
-  await startLogin();
+  const next = loginDestination(router.currentRoute.value.query.next?.toString());
+  // An OIDC request sent here for login needs an Authentik session, not a site token.
+  if (!isOidcDestination(next) && await hasToken()) window.location.replace(next);
 });
 
 async function submit(event: Event) {
   event.preventDefault();
+  if (pending.value) return;
   pending.value = true;
+  errorMessage.value = "";
   try {
     let response = await submitLogin(username.value, password.value);
-    if (!response) wrong.value = true;
+    if (response) return;
+    errorMessage.value = "Неверное имя пользователя или пароль";
   }
   catch (error) {
     console.error(error);
-    wrong.value = true;
+    errorMessage.value = "Не удалось завершить вход. Попробуйте ещё раз.";
   }
   pending.value = false;
 }
@@ -49,7 +49,7 @@ async function submit(event: Event) {
 
       <TermInput label="root@inf54:~# username:" mLabel="> username:" placeholder="Имя пользователя" noBreak v-model="username"/>
       <TermInput label="root@inf54:~# password:" mLabel="> password:" placeholder="Пароль" password noBreak v-model="password"/>
-      <p class="error" v-if="wrong">Неверное имя пользователя или пароль</p>
+      <p class="error" v-if="errorMessage">{{ errorMessage }}</p>
       <TermButton @click="submit" :disabled="pending">Войти</TermButton>
       <p>Нет аккаунта? <RouterLink class="highlight" :to="{path: '/registration', query: {next: router.currentRoute.value.query.next?.toString()}}">Регистрация</RouterLink></p>
       <p><RouterLink class="highlight" to="/recovery">Забыли пароль?</RouterLink></p>
