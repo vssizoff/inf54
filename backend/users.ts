@@ -241,7 +241,7 @@ router.post("/users/register", {
         return;
     }
     await removeEmailConfirm(request.body.emailToken);
-    const authentikId = (await createAuthentikUser({username: request.body.username, email, name: `${request.body.lastName} ${request.body.lastName}`})).pk;
+    const authentikId = (await createAuthentikUser({username: request.body.username, email, name: `${request.body.lastName} ${request.body.firstName}`})).pk;
     await setAuthentikPassword(authentikId, request.body.password);
     await register({...request.body, email, authentikId});
     response.status(201);
@@ -373,7 +373,7 @@ router.post("/users/signin/migrate", {
         response.end();
         return;
     }
-    const authentikId = (await createAuthentikUser({username: request.body.username, email: user.email, name: `${user.lastName} ${user.lastName}`})).pk;
+    const authentikId = (await createAuthentikUser({username: request.body.username, email: user.email, name: `${user.lastName} ${user.firstName}`})).pk;
     await setAuthentikPassword(authentikId, request.body.password);
     await db.updateTable("users").where("username", "=", request.body.username).set({passwordHash: null, authentikId}).execute();
     response.end();
